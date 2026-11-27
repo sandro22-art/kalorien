@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111418" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Kalorien">
+  <title>Kalorien</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="kopf">
+    <h1 id="titel">Heute</h1>
+    <div id="kopf-extra"></div>
+  </header>
+
+  <main id="inhalt" class="inhalt"></main>
+
+  <nav class="tabbar" id="tabbar">
+    <button data-tab="heute" class="aktiv">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg>
+      <span>Tag</span>
+    </button>
+    <button data-tab="verlauf">
+      <svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+      <span>Verlauf</span>
+    </button>
+    <button class="plus" data-act="neu" aria-label="Essen hinzufügen">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button data-tab="gewicht">
+      <svg viewBox="0 0 24 24"><path d="M5 7h14l-1.5 13h-11z"/><path d="M9 11a3 3 0 0 1 6 0"/></svg>
+      <span>Gewicht</span>
+    </button>
+    <button data-tab="profil">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+      <span>Profil</span>
+    </button>
+  </nav>
+
+  <div class="sheet-huelle" id="sheet" hidden>
+    <div class="sheet-hinter" data-act="sheet-zu"></div>
+    <section class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-kopf">
+        <h2 id="sheet-titel"></h2>
+        <button class="knopf-text" data-act="sheet-zu">Schließen</button>
+      </div>
+      <div id="sheet-inhalt" class="sheet-inhalt"></div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="lebensmittel.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
