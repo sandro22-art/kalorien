@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 'kalorien-v1';
+  var VERSION = 'kalorien-v2';
   var K = {
     profil: 'kal.profil', eintraege: 'kal.eintraege', gewicht: 'kal.gewicht',
     eigene: 'kal.eigene', api: 'kal.apikey', sicherung: 'kal.sicherung'
@@ -371,10 +371,30 @@
     return h;
   }
 
+  function anweisungText() {
+    return FOTO_PROMPT + (A.notiz ? '\n\nZusatzinfo: ' + A.notiz : '');
+  }
+  function fotoDatei() {
+    var teile = A.bild.split(','), roh = atob(teile[1]), bytes = new Uint8Array(roh.length);
+    for (var i = 0; i < roh.length; i++) bytes[i] = roh.charCodeAt(i);
+    return new File([bytes], 'essen.jpg', { type: 'image/jpeg' });
+  }
+  function kannTeilen() {
+    try { return !!(navigator.share && navigator.canShare && A.bild && navigator.canShare({ files: [fotoDatei()] })); }
+    catch (e) { return false; }
+  }
+
   function claudeAppHtml() {
-    return '<div class="hinweis"><b>So geht es ohne Schlüssel:</b><br>1. Tippe auf „Anweisung kopieren“.<br>2. Öffne die Claude-App, häng dasselbe Foto an und füge die Anweisung ein.<br>' +
+    var teilen = kannTeilen();
+    return '<div class="hinweis"><b>So geht es ohne Schlüssel:</b><br>' +
+      (teilen
+        ? '1. Tippe auf „An Claude senden“ und wähle die Claude-App. Foto und Anweisung kommen zusammen an.<br>2. Schick die Nachricht in Claude ab.<br>'
+        : '1. Tippe auf „Foto und Anweisung kopieren“.<br>2. Füge in der Claude-App ein. Das Foto ist mit dabei.<br>') +
       '3. Kopiere Claudes Antwort und füge sie hier unten ein.</div>' +
-      '<button class="knopf" data-act="prompt-kopieren">Anweisung kopieren</button>' +
+      '<div class="knoepfe" style="margin-top:0">' +
+      (teilen ? '<button class="knopf" data-act="an-claude-teilen">' + KAMERA_SVG + 'An Claude senden</button>' : '') +
+      '<button class="knopf' + (teilen ? ' zweit' : '') + '" data-act="foto-prompt-kopieren">Foto und Anweisung kopieren</button>' +
+      '<button class="knopf-text" data-act="prompt-kopieren">Nur die Anweisung kopieren</button></div>' +
       '<label class="feld" style="margin-top:12px"><span>Antwort von Claude</span><textarea id="claude-antwort" placeholder="Antwort hier einfügen"></textarea></label>' +
       '<div class="knoepfe zwei"><button class="knopf zweit" data-act="claude-app-zurueck">Zurück</button><button class="knopf" data-act="antwort-uebernehmen">Übernehmen</button></div>';
   }
@@ -1169,8 +1189,47 @@
     },
     'claude-app-zurueck': function () { A.claudeApp = false; neuRender(); },
     'prompt-kopieren': function () {
-      var text = FOTO_PROMPT + (A.notiz ? '\n\nZusatzinfo: ' + A.notiz : '');
-      kopieren(text, 'Anweisung kopiert. Jetzt in der Claude-App mit dem Foto einfügen.');
+      kopieren(anweisungText(), 'Anweisung kopiert. Jetzt in der Claude-App mit dem Foto einfügen.');
+    },
+    // Foto und Anweisung zusammen über das Teilen-Menü an die Claude-App
+    'an-claude-teilen': function () {
+      var datei = fotoDatei();
+      navigator.share({ files: [datei], text: anweisungText() }).then(function () {
+        toast('Gesendet. Kopiere danach Claudes Antwort hierher.');
+      }).catch(function (e) {
+        if (e && e.name === 'AbortError') return;
+        toast('Teilen ging nicht. Nimm „Foto und Anweisung kopieren“.');
+      });
+    },
+    // Foto und Anweisung zusammen in die Zwischenablage (Bild + Text)
+    'foto-prompt-kopieren': function () {
+      var text = anweisungText();
+      if (!window.ClipboardItem || !navigator.clipboard || !navigator.clipboard.write) {
+        kopieren(text, 'Nur die Anweisung wurde kopiert. Häng das Foto in Claude selbst an.');
+        return;
+      }
+      // Promise direkt übergeben, damit Safari die Tipp-Geste anerkennt
+      var png = new Promise(function (ok, fehler) {
+        var img = new Image();
+        img.onload = function () {
+          var c = document.createElement('canvas');
+          c.width = img.naturalWidth; c.height = img.naturalHeight;
+          c.getContext('2d').drawImage(img, 0, 0);
+          c.toBlob(function (b) { b ? ok(b) : fehler(new Error('png')); }, 'image/png');
+        };
+        img.onerror = fehler;
+        img.src = A.bild;
+      });
+      var eintrag;
+      try {
+        eintrag = new ClipboardItem({ 'image/png': png, 'text/plain': new Blob([text], { type: 'text/plain' }) });
+      } catch (e) { eintrag = null; }
+      if (!eintrag) { kopieren(text, 'Nur die Anweisung wurde kopiert. Häng das Foto in Claude selbst an.'); return; }
+      navigator.clipboard.write([eintrag]).then(function () {
+        toast('Foto und Anweisung kopiert. Jetzt in der Claude-App einfügen.');
+      }).catch(function () {
+        kopieren(text, 'Das Foto ließ sich nicht kopieren, nur die Anweisung. Häng das Foto in Claude selbst an.');
+      });
     },
     'antwort-uebernehmen': function () {
       var t = $('#claude-antwort').value;

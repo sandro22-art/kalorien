@@ -3,7 +3,7 @@
   Online wird zuerst die neueste Fassung geladen, offline kommt sie aus dem Cache.
   Nach jeder Änderung VERSION erhöhen.
 */
-var VERSION = 'kalorien-v1';
+var VERSION = 'kalorien-v2';
 var DATEIEN = [
   './',
   './index.html',
