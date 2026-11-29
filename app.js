@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 'kalorien-v2';
+  var VERSION = 'kalorien-v3';
   var K = {
     profil: 'kal.profil', eintraege: 'kal.eintraege', gewicht: 'kal.gewicht',
     eigene: 'kal.eigene', api: 'kal.apikey', sicherung: 'kal.sicherung'
@@ -252,6 +252,7 @@
 
     h += '<div class="schnell">' +
       '<button class="haupt" data-act="neu" data-modus="foto"><svg viewBox="0 0 24 24"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h1.8l1.4-2h6.6l1.4 2h1.8A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.8"/></svg>Foto</button>' +
+      '<button data-act="neu" data-modus="barcode"><svg viewBox="0 0 24 24"><path d="M4 6v12M7 6v12M10 6v12M14 6v12M16 6v12M20 6v12"/></svg>Barcode</button>' +
       '<button data-act="neu" data-modus="suche"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></svg>Suchen</button>' +
       '<button data-act="neu" data-modus="manuell"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>Von Hand</button>' +
       '</div>';
@@ -296,9 +297,13 @@
   function sheetZu() {
     if (A.abbruch) { try { A.abbruch.abort(); } catch (e) {} }
     A.abbruch = null;
+    scanStoppen();
     $('#sheet').hidden = true;
     document.body.classList.remove('gesperrt');
     $('#sheet-inhalt').innerHTML = '';
+    // Neuer Zustand: noch laufende Anfragen (Barcode, Foto, Online-Suche) prüfen
+    // "meinA !== A" und schreiben dann nicht mehr in das geschlossene Fenster
+    A = {};
   }
 
   /* ---------- Hinzufügen ---------- */
@@ -316,17 +321,205 @@
 
   function neuRender() {
     var h = '<div class="segment">' +
-      [['foto', 'Foto'], ['suche', 'Suchen'], ['manuell', 'Von Hand']].map(function (m) {
+      [['foto', 'Foto'], ['barcode', 'Barcode'], ['suche', 'Suchen'], ['manuell', 'Von Hand']].map(function (m) {
         return '<button data-act="modus" data-modus="' + m[0] + '" class="' + (A.modus === m[0] ? 'aktiv' : '') + '">' + m[1] + '</button>';
       }).join('') + '</div>';
     h += '<div class="chips">' + MAHLZEITEN.map(function (m) {
       return '<button data-act="mahlzeit" data-mahlzeit="' + m[0] + '" class="' + (A.mahlzeit === m[0] ? 'aktiv' : '') + '">' + m[1].replace('essen', '') + '</button>';
     }).join('') + '</div>';
     if (A.datum !== heute()) h += '<p class="leise klein">Wird eingetragen für: <b>' + esc(tagName(A.datum)) + '</b></p>';
-    h += A.modus === 'foto' ? fotoHtml() : A.modus === 'suche' ? sucheHtml() : manuellHtml();
+    h += A.modus === 'foto' ? fotoHtml() : A.modus === 'barcode' ? barcodeHtml() : A.modus === 'suche' ? sucheHtml() : manuellHtml();
     sheetInhalt(h);
+    if (A.modus === 'barcode' && !A.barcodeLaeuft && !A.barcodeFehler) scanStarten(); else scanStoppen();
     var such = $('#such-feld');
     if (such && A.modus === 'suche' && !A.auswahl && !A.fokusGesetzt) { A.fokusGesetzt = true; setTimeout(function () { such.focus(); }, 60); }
+  }
+
+  /* ----- Barcode ----- */
+  var SCAN = { stream: null, timer: null, letzter: null };
+  var BARCODE_SVG = '<svg viewBox="0 0 24 24"><path d="M4 6v12M7 6v12M10 6v12M14 6v12M16 6v12M20 6v12"/></svg>';
+
+  function barcodeHtml() {
+    if (A.barcodeLaeuft) {
+      return '<div class="laden"><div class="spinner"></div><div><b>Suche Produkt ' + esc(A.barcode) + ' …</b><div class="leise klein">in der Datenbank von Open Food Facts</div></div></div>';
+    }
+    if (A.barcodeFehler) {
+      return '<div class="hinweis fehler">' + esc(A.barcodeFehler) + '</div>' +
+        '<div class="knoepfe"><button class="knopf" data-act="scan-neu">Nochmal scannen</button>' +
+        '<button class="knopf zweit" data-act="modus" data-modus="manuell">Von Hand eintragen</button></div>';
+    }
+    return '<div class="scanner"><video id="scan-video" playsinline muted autoplay></video><div class="scan-rahmen"><i></i></div></div>' +
+      '<p class="leise klein" id="scan-status" style="text-align:center">Kamera wird gestartet …</p>' +
+      '<div class="knoepfe"><label class="knopf zweit" for="barcode-foto">' + KAMERA_SVG + 'Stattdessen Foto vom Barcode</label></div>' +
+      '<input class="datei-unsichtbar" type="file" id="barcode-foto" accept="image/*" capture="environment">' +
+      '<label class="feld" style="margin-top:14px"><span>Oder die Nummer unter dem Barcode eintippen</span>' +
+      '<div style="display:flex;gap:8px"><input type="text" inputmode="numeric" id="barcode-nummer" placeholder="z. B. 4000417025005" autocomplete="off">' +
+      '<button class="knopf" style="width:auto" data-act="barcode-suchen">Suchen</button></div></label>';
+  }
+
+  function scanStatus(text) { var s = $('#scan-status'); if (s) s.textContent = text; }
+
+  function scanStarten() {
+    var v = $('#scan-video');
+    if (!v) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      scanStatus('Die Kamera ist hier nicht verfügbar. Nimm „Foto vom Barcode“ oder tippe die Nummer ein.');
+      return;
+    }
+    var los = function (stream) {
+      SCAN.stream = stream;
+      v.srcObject = stream;
+      var p = v.play(); if (p && p.catch) p.catch(function () {});
+      scanStatus('Halte den Barcode in den Rahmen.');
+      scanSchleife();
+    };
+    if (SCAN.stream && SCAN.stream.active) { los(SCAN.stream); return; }
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
+    }).then(function (stream) {
+      if (A.modus !== 'barcode' || $('#sheet').hidden || !$('#scan-video')) {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        return;
+      }
+      v = $('#scan-video');
+      los(stream);
+    }).catch(function (e) {
+      scanStatus(e && e.name === 'NotAllowedError'
+        ? 'Die App darf die Kamera nicht nutzen. Erlaube es in den iPhone-Einstellungen (Safari → Kamera) oder nimm „Foto vom Barcode“.'
+        : 'Die Kamera ließ sich nicht starten. Nimm „Foto vom Barcode“ oder tippe die Nummer ein.');
+    });
+  }
+
+  function scanStoppen() {
+    clearInterval(SCAN.timer);
+    SCAN.timer = null;
+    SCAN.letzter = null;
+    if (SCAN.stream) {
+      SCAN.stream.getTracks().forEach(function (t) { t.stop(); });
+      SCAN.stream = null;
+    }
+  }
+
+  function scanSchleife() {
+    clearInterval(SCAN.timer);
+    var c = document.createElement('canvas');
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    var detektor = null, beschaeftigt = false;
+    if ('BarcodeDetector' in window) {
+      try { detektor = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] }); } catch (e) { detektor = null; }
+    }
+    SCAN.timer = setInterval(function () {
+      var v = $('#scan-video');
+      if (!v || v.readyState < 2 || beschaeftigt || !v.videoWidth) return;
+      if (detektor) { // eingebauter Leser (z. B. Chrome auf Android)
+        beschaeftigt = true;
+        detektor.detect(v).then(function (r) {
+          beschaeftigt = false;
+          if (r && r[0] && r[0].rawValue) barcodeGefunden(r[0].rawValue, true);
+        }).catch(function () { beschaeftigt = false; detektor = null; });
+        return;
+      }
+      var f = Math.min(1, 1280 / v.videoWidth);
+      c.width = Math.round(v.videoWidth * f);
+      c.height = Math.round(v.videoHeight * f);
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      var code = window.BarcodeLeser.ausBild(ctx, c.width, c.height, false);
+      if (code) barcodeGefunden(code, false);
+    }, 160);
+  }
+
+  // Zur Sicherheit muss derselbe Code zweimal hintereinander gelesen werden
+  function barcodeGefunden(code, sicher) {
+    if (!sicher && SCAN.letzter !== code) { SCAN.letzter = code; return; }
+    scanStoppen();
+    if (navigator.vibrate) navigator.vibrate(60);
+    barcodeNachschlagen(code);
+  }
+
+  function barcodeAusFoto(datei) {
+    var url = URL.createObjectURL(datei);
+    var img = new Image();
+    scanStatus('Lese den Barcode aus dem Foto …');
+    img.onload = function () {
+      // mehrere Größen probieren: kleine Barcodes brauchen mehr Pixel, große weniger Rauschen
+      var code = null, groessen = [1600, 2600, 1000];
+      for (var gi = 0; gi < groessen.length && !code; gi++) {
+        var f = Math.min(1, groessen[gi] / Math.max(img.naturalWidth, img.naturalHeight));
+        if (gi > 0 && f === 1 && groessen[gi] > groessen[0]) continue; // Bild ist schon voll gelesen
+        var c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * f); c.height = Math.round(img.naturalHeight * f);
+        var ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        code = window.BarcodeLeser.ausBild(ctx, c.width, c.height, true);
+      }
+      URL.revokeObjectURL(url);
+      if (code) { scanStoppen(); barcodeNachschlagen(code); }
+      else {
+        scanStatus('Auf dem Foto wurde kein Barcode erkannt. Fotografiere ihn näher, gerade und scharf, oder tippe die Nummer ein.');
+        toast('Kein Barcode erkannt');
+      }
+    };
+    img.onerror = function () { URL.revokeObjectURL(url); toast('Das Foto ließ sich nicht öffnen.'); };
+    img.src = url;
+  }
+
+  // Produktdaten in ein Lebensmittel (Werte pro 100 g) umwandeln; null, wenn unbrauchbar
+  function lebensmittelAusProdukt(name, brands, n, sq) {
+    n = n || {};
+    var k = zahl(n['energy-kcal_100g']);
+    if (k == null && zahl(n['energy-kj_100g']) != null) k = zahl(n['energy-kj_100g']) / 4.184;
+    if (k == null && zahl(n.energy_100g) != null) k = zahl(n.energy_100g) / 4.184;
+    name = String(name || '').trim();
+    if (!name || k == null || k > 900) return null;
+    var e = zahl(n.proteins_100g) || 0, c = zahl(n.carbohydrates_100g) || 0, fe = zahl(n.fat_100g) || 0;
+    var aus = 4 * e + 4 * c + 9 * fe;
+    if (aus > 0 && Math.abs(k - aus) > Math.max(60, k * 0.35)) return null;
+    var m = Array.isArray(brands) ? brands[0] : String(brands || '').split(',')[0];
+    var marke = String(m || '').replace(/^[a-z]{2}:/, '').replace(/-/g, ' ').trim();
+    sq = zahl(sq);
+    return {
+      n: (name + (marke && normal(name).indexOf(normal(marke)) < 0 ? ' (' + marke + ')' : '')).slice(0, 70),
+      k: r0(k), e: r1(e), c: r1(c), f: r1(fe),
+      p: sq && sq > 0 && sq < 2000 ? ['Portion', r0(sq)] : null, q: 'off'
+    };
+  }
+
+  function barcodeNachschlagen(code) {
+    code = String(code).replace(/\D/g, '');
+    A.barcode = code; A.barcodeLaeuft = true; A.barcodeFehler = '';
+    neuRender();
+    var holen = function (c) {
+      return fetch('https://world.openfoodfacts.org/api/v2/product/' + c + '.json?fields=product_name,product_name_de,brands,nutriments,serving_quantity')
+        .then(function (r) {
+          if (r.status === 404) return null;
+          if (!r.ok) throw new Error('http');
+          return r.json();
+        })
+        .then(function (d) { return d && d.status !== 0 && d.product ? d.product : null; });
+    };
+    var meinA = A;
+    holen(code).then(function (p) {
+      if (!p && code.length === 13 && code[0] === '0') return holen(code.slice(1)); // UPC-A
+      return p;
+    }).then(function (p) {
+      if (meinA !== A) return;
+      A.barcodeLaeuft = false;
+      var lm = p && lebensmittelAusProdukt(p.product_name_de || p.product_name, p.brands, p.nutriments, p.serving_quantity);
+      if (!lm) {
+        A.barcodeFehler = p
+          ? 'Produkt ' + code + ' gefunden, aber ohne brauchbare Nährwerte. Trag es bitte von Hand ein (Werte stehen auf der Packung).'
+          : 'Barcode ' + code + ' ist in der Datenbank noch nicht vorhanden. Trag das Produkt bitte von Hand ein.';
+        neuRender();
+        return;
+      }
+      A.modus = 'suche'; A.auswahl = lm; A.menge = null;
+      neuRender();
+    }).catch(function () {
+      if (meinA !== A) return;
+      A.barcodeLaeuft = false;
+      A.barcodeFehler = 'Die Produktdatenbank ist gerade nicht erreichbar (Barcode ' + code + '). Prüfe die Internetverbindung und versuche es noch einmal.';
+      neuRender();
+    });
   }
 
   /* ----- Foto ----- */
@@ -675,10 +868,6 @@
     };
     var meinA = A;
     var fehlend = 0;
-    var markeText = function (b) {
-      var m = Array.isArray(b) ? b[0] : String(b || '').split(',')[0];
-      return String(m || '').replace(/^[a-z]{2}:/, '').replace(/-/g, ' ').trim();
-    };
     // Zuerst in Deutschland verkaufte Produkte, bei wenigen Treffern weltweit
     suche(' countries:"en:germany"').catch(function () { return []; }).then(function (hits) {
       return hits.length >= 4 ? hits : suche('').then(function (welt) {
@@ -701,25 +890,12 @@
     }).then(function (paare) {
       var gesehen = {};
       var liste = paare.filter(Boolean).map(function (x) {
-        var n = x.p.nutriments || {};
-        var k = zahl(n['energy-kcal_100g']);
-        if (k == null && zahl(n['energy-kj_100g']) != null) k = zahl(n['energy-kj_100g']) / 4.184;
-        if (k == null && zahl(n.energy_100g) != null) k = zahl(n.energy_100g) / 4.184;
-        var name = String(x.h.product_name_de || x.h.product_name).trim();
-        if (!name || k == null || k > 900) return null;
-        // Unplausible Einträge (kcal passen nicht zu den Makros) aussortieren
-        var e = zahl(n.proteins_100g) || 0, c = zahl(n.carbohydrates_100g) || 0, fe = zahl(n.fat_100g) || 0;
-        var aus = 4 * e + 4 * c + 9 * fe;
-        if (aus > 0 && Math.abs(k - aus) > Math.max(60, k * 0.35)) return null;
-        var marke = markeText(x.h.brands);
-        var sq = zahl(x.p.serving_quantity != null ? x.p.serving_quantity : x.h.serving_quantity);
-        var voll = (name + (marke && normal(name).indexOf(normal(marke)) < 0 ? ' (' + marke + ')' : '')).slice(0, 70);
-        if (gesehen[normal(voll)]) return null;
-        gesehen[normal(voll)] = true;
-        return {
-          n: voll, k: r0(k), e: r1(zahl(n.proteins_100g)), c: r1(zahl(n.carbohydrates_100g)), f: r1(zahl(n.fat_100g)),
-          p: sq && sq > 0 && sq < 2000 ? ['Portion', r0(sq)] : null, q: 'off'
-        };
+        // Unplausible Einträge (kcal passen nicht zu den Makros) sortiert die Umwandlung aus
+        var lm = lebensmittelAusProdukt(x.h.product_name_de || x.h.product_name, x.h.brands, x.p.nutriments,
+          x.p.serving_quantity != null ? x.p.serving_quantity : x.h.serving_quantity);
+        if (!lm || gesehen[normal(lm.n)]) return null;
+        gesehen[normal(lm.n)] = true;
+        return lm;
       }).filter(Boolean);
       if (meinA !== A) return;
       A.off = { text: text, liste: liste, fehlend: fehlend };
@@ -786,9 +962,10 @@
 
   function nachDemSpeichern(text) {
     if (!speichernEintraege()) return;
+    var datum = A.datum;
     sheetZu();
     S.tab = 'heute';
-    S.tag = A.datum;
+    S.tag = datum;
     render();
     toast(text);
   }
@@ -1250,6 +1427,15 @@
       nachDemSpeichern(fmt(s.kcal) + ' kcal eingetragen');
     },
 
+    // Barcode
+    'scan-neu': function () { A.barcodeFehler = ''; A.barcode = ''; A.modus = 'barcode'; neuRender(); },
+    'barcode-suchen': function () {
+      var nr = ($('#barcode-nummer').value || '').replace(/\D/g, '');
+      if (nr.length < 8 || nr.length > 14) { toast('Bitte die 8 oder 13 Ziffern unter dem Barcode eintippen.'); return; }
+      scanStoppen();
+      barcodeNachschlagen(nr);
+    },
+
     // Suche
     'off-suche': offSuchen,
     'waehlen': function (el) {
@@ -1441,6 +1627,10 @@
         neuRender();
         toast(A.fehler);
       });
+    } else if (el.id === 'barcode-foto') {
+      var bf = el.files && el.files[0];
+      if (bf) barcodeAusFoto(bf);
+      el.value = '';
     } else if (el.id === 'import-datei') {
       var f = el.files && el.files[0];
       if (!f) return;
@@ -1511,11 +1701,15 @@ A
   document.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape' && !$('#sheet').hidden) sheetZu();
     if (ev.key === 'Enter' && ev.target.id === 'menge-feld') AKTIONEN['auswahl-speichern']();
+    if (ev.key === 'Enter' && ev.target.id === 'barcode-nummer') AKTIONEN['barcode-suchen']();
   });
 
   // Beim Zurückkehren in die App auf den neuen Tag springen
   var letzterTag = heute();
   document.addEventListener('visibilitychange', function () {
+    // Kamera aus, wenn die App in den Hintergrund geht; beim Zurückkommen neu starten
+    if (document.visibilityState === 'hidden') scanStoppen();
+    else if (A.modus === 'barcode' && !$('#sheet').hidden && !A.barcodeLaeuft && !A.barcodeFehler) scanStarten();
     if (document.visibilityState === 'visible' && heute() !== letzterTag) {
       if (S.tag === letzterTag) S.tag = heute();
       letzterTag = heute();
